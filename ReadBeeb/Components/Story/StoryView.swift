@@ -22,9 +22,21 @@ struct StoryView: View {
     /// An image being shown to the user in a detail view.
     @State private var detailImageToShow: FDImage?
 
-    var body: some View {
-        List {
-            ForEach(Array(self.data.items.enumerated()), id: \.offset) { index, item in
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+
+    @State private var bars = StoryBarVisibility()
+    @State private var pastStart = false
+
+    private struct ScrollPosition: Equatable {
+        let offset: CGFloat
+        let limit: CGFloat
+    }
+
+    private var rows: some View {
+        ForEach(Array(self.data.items.enumerated()), id: \.offset) { index, item in
+            Group {
                 switch item {
                 case .media(let item):
                     MediaView(media: item)
@@ -89,9 +101,60 @@ struct StoryView: View {
                     EmptyView()
                 }
             }
-            .listRowSeparator(.hidden)
+            .modify { row in
+                if #available(iOS 18, *) {
+                    row
+                } else if index == 0 {
+                    row.onGeometryChange(for: Bool.self) { geometry in
+                        geometry.frame(in: .scrollView(axis: .vertical)).minY < -48
+                    } action: { pastStart in
+                        self.pastStart = pastStart
+                        if !pastStart {
+                            self.bars.show()
+                        }
+                    }
+                } else {
+                    row
+                }
+            }
+        }
+        .listRowSeparator(.hidden)
+    }
+
+    var body: some View {
+        List {
+            self.rows
         }
         .listStyle(.plain)
+        .modify { list in
+            if #available(iOS 18, *) {
+                list.onScrollGeometryChange(for: ScrollPosition.self) { geometry in
+                    let insets = geometry.contentInsets
+                    return ScrollPosition(
+                        offset: geometry.contentOffset.y + insets.top,
+                        limit: geometry.contentSize.height + insets.top + insets.bottom - geometry.containerSize.height
+                    )
+                } action: { _, position in
+                    self.bars.scroll(to: position.offset, limit: position.limit)
+                }
+            } else {
+                // iOS 17 has no ScrollGeometry. Observe the swipe without replacing the list's own gestures.
+                list.simultaneousGesture(
+                    DragGesture(minimumDistance: 24).onEnded { drag in
+                        self.bars.swipe(
+                            horizontal: drag.translation.width,
+                            vertical: drag.translation.height,
+                            pastStart: self.pastStart
+                        )
+                    }
+                )
+            }
+        }
+        .toolbar(self.bars.isHidden && !self.voiceOver && !self.switchControl ? .hidden : .visible, for: .navigationBar, .tabBar)
+        .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: self.bars.isHidden)
+        .onDisappear {
+            self.bars.show()
+        }
         .navigationDestination(item: self.$destination) { destination in
             DestinationDetailScreen(destination: destination)
         }
